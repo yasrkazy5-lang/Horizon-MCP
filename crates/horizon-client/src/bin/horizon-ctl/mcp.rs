@@ -283,6 +283,14 @@ mod tests {
             "screenshot",
             "inventory",
             "logs",
+            "menu",
+            "chat_log",
+            "render_distance",
+            "gpu_passes",
+            "trace",
+            "screenshot_sequence",
+            "render_capture",
+            "fly",
         ] {
             let want = if want == "break_block" { "break" } else { want };
             assert!(names.contains(want), "{want}");
