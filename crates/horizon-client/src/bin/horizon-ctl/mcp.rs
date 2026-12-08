@@ -30,24 +30,24 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"place_block_workflow","description":"Inspect a target position, refuse to overwrite a non-air block, place the held item or a requested hotbar item, then inspect the result to verify placement.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","description":"Target block X coordinate"},"y":{"type":"integer","description":"Target block Y coordinate"},"z":{"type":"integer","description":"Target block Z coordinate"},"item":{"type":"string","description":"Optional item ID to select from the hotbar before placement"}},"required":["x","y","z"]}}),
 ,
         json!({"name":"world_checkpoint","description":"Save the open world, then capture player state, inventory and recent events as one checkpoint.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"travel_and_verify","description":"Navigate to exact coordinates, then return the resulting player state and target context.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"sprint":{"type":"boolean"}}}}),
-        json!({"name":"region_survey","description":"Inspect non-air blocks and light values across a bounded cuboid. Maximum volume is 32768 blocks.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"}}}}),
+        json!({"name":"travel_and_verify","description":"Navigate to exact coordinates, then return the resulting player state and target context.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"sprint":{"type":"boolean"}},"required":["x","y","z"]}}),
+        json!({"name":"region_survey","description":"Inspect non-air blocks and light values across a bounded cuboid. Maximum volume is 32768 blocks.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"}},"required":["x1","y1","z1","x2","y2","z2"]}}),
         json!({"name":"loot_collection_report","description":"Record inventory, collect dropped items in a radius, then report inventory changes.","inputSchema":{"type":"object","properties":{"radius":{"type":"integer","minimum":1,"maximum":32}}}}),
-        json!({"name":"combat_engagement_report","description":"Record player condition and nearby entities, hunt the specified entity, then report player and inventory state.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"timeout":{"type":"number","minimum":1,"maximum":120}}}}),
-        json!({"name":"interact_and_inspect","description":"Interact with a block and return the resulting screen and menu state.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"sneak":{"type":"boolean"}}}}),
-        json!({"name":"container_audit","description":"Read a container's contents and compare them with the player's current inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"}}}}),
-        json!({"name":"equip_and_audit","description":"Select a hotbar slot or item and return the resulting inventory and player state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"}}}}),
+        json!({"name":"combat_engagement_report","description":"Record player condition and nearby entities, hunt the specified entity, then report player and inventory state.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"timeout":{"type":"integer","minimum":1,"maximum":120}},"required":["id"]}}),
+        json!({"name":"interact_and_inspect","description":"Interact with a block and return the resulting screen and menu state.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"sneak":{"type":"boolean"}},"required":["x","y","z"]}}),
+        json!({"name":"container_audit","description":"Read a container's contents and compare them with the player's current inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"}},"required":["x","y","z"]}}),
+        json!({"name":"equip_and_audit","description":"Select a hotbar slot or item and return the resulting inventory and player state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"}},"required":["item"]}}),
         json!({"name":"consume_held_item","description":"Use the currently held item, then report player state and inventory after use.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"world_backup_report","description":"Create a backup of the named saved world and return the updated world list.","inputSchema":{"type":"object","properties":{"folder":{"type":"string"}}}}),
+        json!({"name":"world_backup_report","description":"Create a backup of the named saved world and return the updated world list.","inputSchema":{"type":"object","properties":{"folder":{"type":"string"}},"required":["folder"]}}),
         json!({"name":"safe_world_exit","description":"Save the current world, then quit the game cleanly.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"effect_setup_report","description":"Apply a status effect and report active effects plus player state.","inputSchema":{"type":"object","properties":{"effect":{"type":"string"},"seconds":{"type":"number","minimum":1,"maximum":3600},"amplifier":{"type":"integer","minimum":0,"maximum":255}}}}),
-        json!({"name":"bulk_build_report","description":"Fill a cuboid with a block, then inspect the resulting non-air block counts.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"},"block":{"type":"string"}}}}),
-        json!({"name":"performance_baseline","description":"Reset frame statistics, run a timed benchmark, then collect current performance and memory reports.","inputSchema":{"type":"object","properties":{"seconds":{"type":"number","minimum":1,"maximum":60}}}}),
+        json!({"name":"effect_setup_report","description":"Apply a status effect and report active effects plus player state.","inputSchema":{"type":"object","properties":{"effect":{"type":"string"},"seconds":{"type":"integer","minimum":1,"maximum":3600},"amplifier":{"type":"integer","minimum":0,"maximum":255}},"required":["effect"]}}),
+        json!({"name":"bulk_build_report","description":"Fill a cuboid with a block, then inspect the resulting non-air block counts.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"},"block":{"type":"string"}},"required":["x1","y1","z1","x2","y2","z2","block"]}}),
+        json!({"name":"performance_baseline","description":"Reset frame statistics, run a timed benchmark, then collect current performance and memory reports.","inputSchema":{"type":"object","properties":{"seconds":{"type":"integer","minimum":1,"maximum":60}}}}),
         json!({"name":"settings_snapshot","description":"Return the current game options and Horizon graphics settings together.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"touch_control_audit","description":"Inspect the mobile touch-control layout and current screen widgets.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"chat_send_verify","description":"Send a chat line, then retrieve recent messages to confirm what the game displayed.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}),
+        json!({"name":"chat_send_verify","description":"Send a chat line, then retrieve recent messages to confirm what the game displayed.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}),
         json!({"name":"input_cleanup","description":"Stop any running movement/action and release all held keys and mouse buttons.","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"time_change_report","description":"Set the world time and return the resulting world/player state.","inputSchema":{"type":"object","properties":{"ticks":{"type":"integer","minimum":0,"maximum":24000}}}}),
+        json!({"name":"time_change_report","description":"Set the world time and return the resulting world/player state.","inputSchema":{"type":"object","properties":{"ticks":{"type":"integer","minimum":0,"maximum":24000}},"required":["ticks"]}}),
         json!({"name":"inventory_drop_audit","description":"Capture inventory, drop the held item or stack, then report the resulting inventory.","inputSchema":{"type":"object","properties":{"all":{"type":"boolean"}}}}),
     ]
 }
@@ -610,6 +610,17 @@ mod tests {
         assert_eq!(tool["inputSchema"]["properties"]["item"]["type"], "string");
         assert!(is_air_identifier("minecraft:air"));
         assert!(!is_air_identifier("minecraft:oak_planks"));
+    }
+
+
+    #[test]
+    fn all_new_workflows_are_registered_and_dispatchable() {
+        let list = tools();
+        let names = ["world_checkpoint","travel_and_verify","region_survey","loot_collection_report","combat_engagement_report","interact_and_inspect","container_audit","equip_and_audit","consume_held_item","world_backup_report","safe_world_exit","effect_setup_report","bulk_build_report","performance_baseline","settings_snapshot","touch_control_audit","chat_send_verify","input_cleanup","time_change_report","inventory_drop_audit"];
+        for name in names {
+            assert!(list.iter().any(|tool| tool["name"] == name), "missing {name}");
+            assert!(is_extra_tool(name), "not routed to composite dispatch: {name}");
+        }
     }
 
     #[test]
