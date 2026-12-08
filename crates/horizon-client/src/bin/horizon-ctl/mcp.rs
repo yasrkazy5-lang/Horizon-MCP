@@ -49,6 +49,7 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"time_change_report","description":"Set the world time and return the resulting world/player state.","inputSchema":{"type":"object","properties":{"ticks":{"type":"integer","minimum":0,"maximum":24000}},"required":["ticks"]}}),
         json!({"name":"inventory_drop_audit","description":"Capture inventory, drop the held item or stack, then report the resulting inventory.","inputSchema":{"type":"object","properties":{"all":{"type":"boolean"}}}}),
 
+        json!({"name":"game_sequence","description":"Execute a bounded ordered sequence of typed game actions. Stops on the first failed step and returns every completed step result.","inputSchema":{"type":"object","properties":{"steps":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"action":{"type":"string","enum":["move","jump","wait","goto","look","turn"]},"direction":{"type":"string","enum":["forward","back","left","right"]},"seconds":{"type":"number","minimum":0.1,"maximum":10},"ticks":{"type":"integer","minimum":1,"maximum":1200},"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"yaw":{"type":"number"},"pitch":{"type":"number"},"dyaw":{"type":"number"},"dpitch":{"type":"number"},"sprint":{"type":"boolean"},"sneak":{"type":"boolean"}},"required":["action"]}}},"required":["steps"]}}),
         json!({"name":"game_follow_entity","description":"Follow a nearby player or mob by refreshing its position and pathfinding toward it for a bounded duration. Stops if the entity disappears.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"duration":{"type":"integer","minimum":1,"maximum":30},"stop_distance":{"type":"number","minimum":1,"maximum":8}},"required":["id"]}}),
         json!({"name":"game_combat_ai","description":"Check player health before combat. If health is low, retreat or optionally raise a held shield; otherwise engage the specified entity.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"min_health":{"type":"number","minimum":1,"maximum":20},"shield_item":{"type":"string"},"timeout":{"type":"integer","minimum":1,"maximum":60}},"required":["id"]}}),
         json!({"name":"game_emergency","description":"Read player health and take a bounded emergency action: retreat when health is low, optionally select and hold a supplied shield item, and report the result.","inputSchema":{"type":"object","properties":{"min_health":{"type":"number","minimum":1,"maximum":20},"retreat_seconds":{"type":"integer","minimum":1,"maximum":8},"shield_item":{"type":"string"}}}}),
@@ -59,7 +60,7 @@ fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
         "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
-        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency")
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence")
 }
 
 fn tools() -> Vec<Value> {
@@ -384,6 +385,53 @@ impl Session {
             "input_cleanup" => Ok(json!({"stop":run(self,&["stop"])?,"release":run(self,&["release"])?})),
             "time_change_report" => {let ticks=args.get("ticks").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"ticks must be an integer"}),status:2})?;let changed=run(self,&["time",&ticks.to_string()])?;Ok(json!({"time_change":changed,"state":run(self,&["state"])?}))}
 
+            "game_sequence" => {
+                let steps=args.get("steps").and_then(Value::as_array).filter(|v|!v.is_empty() && v.len()<=20).ok_or_else(||crate::Failure{reply:json!({"error":"steps must contain between 1 and 20 action objects"}),status:2})?;
+                let mut results=Vec::new();
+                for (index,step) in steps.iter().enumerate() {
+                    let action=step.get("action").and_then(Value::as_str).unwrap_or("");
+                    let result=match action {
+                        "move" => {
+                            let direction=step.get("direction").and_then(Value::as_str).filter(|d|["forward","back","left","right"].contains(d)).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires a valid direction",index+1)}),status:2})?;
+                            let seconds=step.get("seconds").and_then(Value::as_f64).unwrap_or(1.0);
+                            if !(0.1..=10.0).contains(&seconds) { return Err(crate::Failure{reply:json!({"error":format!("step {} seconds must be between 0.1 and 10",index+1),"completed":results}),status:2}); }
+                            let mut w=vec!["move",direction,&seconds.to_string()];
+                            if step.get("sprint").and_then(Value::as_bool)==Some(true) {w.push("--sprint");}
+                            if step.get("sneak").and_then(Value::as_bool)==Some(true) {w.push("--sneak");}
+                            run(self,&w)
+                        }
+                        "jump" => run(self,&["jump"]),
+                        "wait" => {
+                            let ticks=step.get("ticks").and_then(Value::as_i64).unwrap_or(20);
+                            if !(1..=1200).contains(&ticks) { return Err(crate::Failure{reply:json!({"error":format!("step {} ticks must be between 1 and 1200",index+1),"completed":results}),status:2}); }
+                            run(self,&["wait",&ticks.to_string()])
+                        }
+                        "goto" => {
+                            let c=|k:&str|step.get(k).and_then(Value::as_i64).map(|v|v.to_string()).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires integer {k}",index+1),"completed":results}),status:2});
+                            let x=c("x")?;let y=c("y")?;let z=c("z")?;
+                            run(self,&["goto",&x,&y,&z])
+                        }
+                        "look" => {
+                            let yaw=step.get("yaw").and_then(Value::as_f64).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires yaw",index+1),"completed":results}),status:2})?;
+                            let pitch=step.get("pitch").and_then(Value::as_f64).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires pitch",index+1),"completed":results}),status:2})?;
+                            run(self,&["look",&yaw.to_string(),&pitch.to_string()])
+                        }
+                        "turn" => {
+                            let dyaw=step.get("dyaw").and_then(Value::as_f64).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires dyaw",index+1),"completed":results}),status:2})?;
+                            let dpitch=step.get("dpitch").and_then(Value::as_f64).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires dpitch",index+1),"completed":results}),status:2})?;
+                            let seconds=step.get("seconds").and_then(Value::as_f64).unwrap_or(0.5);
+                            if !(0.1..=10.0).contains(&seconds) { return Err(crate::Failure{reply:json!({"error":format!("step {} seconds must be between 0.1 and 10",index+1),"completed":results}),status:2}); }
+                            run(self,&["turn",&dyaw.to_string(),&dpitch.to_string(),"--over",&seconds.to_string()])
+                        }
+                        _ => return Err(crate::Failure{reply:json!({"error":format!("step {} has unsupported action {action}",index+1),"completed":results}),status:2})
+                    };
+                    match result {
+                        Ok(value)=>results.push(json!({"step":index+1,"action":action,"result":value})),
+                        Err(f)=>return Err(crate::Failure{reply:json!({"error":format!("step {} failed",index+1),"failed_step":index+1,"completed":results,"cause":f.reply}),status:f.status})
+                    }
+                }
+                Ok(json!({"ok":true,"completed_steps":results.len(),"results":results}))
+            }
             "game_follow_entity" => {
                 let id=args.get("id").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"id must be an integer entity ID"}),status:2})?;
                 let duration=number("duration",10,1,30)?;
@@ -692,6 +740,15 @@ mod tests {
         assert!(!is_air_identifier("minecraft:oak_planks"));
     }
 
+
+    #[test]
+    fn game_sequence_is_registered_and_bounded() {
+        let list=tools();
+        assert!(list.iter().any(|tool|tool["name"]=="game_sequence"));
+        assert!(is_extra_tool("game_sequence"));
+        let schema=list.iter().find(|tool|tool["name"]=="game_sequence").unwrap();
+        assert_eq!(schema["inputSchema"]["properties"]["steps"]["maxItems"],20);
+    }
 
     #[test]
     fn autonomous_tools_are_registered_and_health_is_fail_closed() {
