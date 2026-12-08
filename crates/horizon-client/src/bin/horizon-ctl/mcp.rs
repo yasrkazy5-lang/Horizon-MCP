@@ -26,6 +26,7 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"resource_finder","description":"Find the nearest loaded blocks of a requested block type within a chosen radius.","inputSchema":{"type":"object","properties":{"block":{"type":"string","description":"Block ID, such as diamond_ore or oak_log"},"radius":{"type":"integer","minimum":1,"maximum":64}},"required":["block"]}}),
         json!({"name":"inventory_audit","description":"Combine inventory contents and player state to help decide what to keep, equip or gather.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"screen_context_report","description":"Combine the active screen, visible buttons, slots and menu details for UI automation.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"mine_block_workflow","description":"Inspect a specific block, walk within mining reach, mine it, collect nearby drops, and inspect the position again. Stops before mining if the target is air or cannot be identified.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","description":"Target block X coordinate"},"y":{"type":"integer","description":"Target block Y coordinate"},"z":{"type":"integer","description":"Target block Z coordinate"}},"required":["x","y","z"]}}),
     ]
 }
 
@@ -93,6 +94,24 @@ fn still(cmd: &commands::Cmd) -> bool {
                 | "inventory"
                 | "ui"
         )
+}
+
+/// Find the block identifier in a block-inspection reply.
+fn block_identifier(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(name)) = map.get("block") {
+                return Some(name);
+            }
+            map.values().find_map(block_identifier)
+        }
+        Value::Array(items) => items.iter().find_map(block_identifier),
+        _ => None,
+    }
+}
+
+fn is_air_identifier(name: &str) -> bool {
+    matches!(name.rsplit(':').next().unwrap_or(name), "air" | "cave_air" | "void_air")
 }
 
 impl Session {
@@ -178,6 +197,43 @@ impl Session {
             }
             "inventory_audit" => Ok(json!({"inventory":run(self,&["inventory"])?,"player":run(self,&["state"])?})),
             "screen_context_report" => Ok(json!({"screen":run(self,&["screen"])?,"menu":run(self,&["menu"])?})),
+            "mine_block_workflow" => {
+                let coord = |key: &str| -> Result<String, crate::Failure> {
+                    args.get(key).and_then(Value::as_i64).map(|v| v.to_string()).ok_or_else(|| crate::Failure {
+                        reply: json!({"error":format!("{key} must be an integer")}), status: 2
+                    })
+                };
+                let x = coord("x")?;
+                let y = coord("y")?;
+                let z = coord("z")?;
+                let before = run(self,&["block",&x,&y,&z])?;
+                let Some(block) = block_identifier(&before) else {
+                    return Err(crate::Failure {
+                        reply: json!({"error":"Could not identify the target block from the inspection reply; nothing was mined.","inspection":before}),
+                        status: 1
+                    });
+                };
+                if is_air_identifier(block) {
+                    return Err(crate::Failure {
+                        reply: json!({"error":"The target position is air; nothing was mined.","block":block,"inspection":before}),
+                        status: 2
+                    });
+                }
+                let movement = run(self,&["goto",&x,&y,&z,"--near","2"])?;
+                let mining = run(self,&["break",&x,&y,&z,"--timeout","30"])?;
+                let collection = run(self,&["collect","8"])?;
+                let after = run(self,&["block",&x,&y,&z])?;
+                Ok(json!({
+                    "target":{"x":x,"y":y,"z":z},
+                    "block_before":block,
+                    "inspection_before":before,
+                    "movement":movement,
+                    "mining":mining,
+                    "collection":collection,
+                    "inspection_after":after,
+                    "verified_removed":block_identifier(&after).is_some_and(is_air_identifier)
+                }))
+            }
             _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
         }
     }
@@ -371,6 +427,7 @@ mod tests {
             "resource_finder",
             "inventory_audit",
             "screen_context_report",
+            "mine_block_workflow",
             "launch",
             "state",
             "goto",
@@ -394,6 +451,19 @@ mod tests {
             let want = if want == "break_block" { "break" } else { want };
             assert!(names.contains(want), "{want}");
         }
+    }
+
+    #[test]
+    fn mine_block_workflow_is_registered_and_rejects_air_identifiers() {
+        let list = tools();
+        let tool = list.iter().find(|t| t["name"] == "mine_block_workflow").unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["x","y","z"]));
+        assert_eq!(tool["inputSchema"]["properties"]["x"]["type"], "integer");
+        assert!(is_air_identifier("minecraft:air"));
+        assert!(is_air_identifier("minecraft:cave_air"));
+        assert!(is_air_identifier("minecraft:void_air"));
+        assert!(!is_air_identifier("minecraft:stone"));
+        assert_eq!(block_identifier(&json!({"target":{"block":"minecraft:stone"}})), Some("minecraft:stone"));
     }
 
     #[test]
