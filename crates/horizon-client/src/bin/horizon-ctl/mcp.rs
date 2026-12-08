@@ -291,6 +291,7 @@ mod tests {
             "screenshot_sequence",
             "render_capture",
             "fly",
+            "sleep",
         ] {
             let want = if want == "break_block" { "break" } else { want };
             assert!(names.contains(want), "{want}");
