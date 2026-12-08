@@ -28,6 +28,27 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"screen_context_report","description":"Combine the active screen, visible buttons, slots and menu details for UI automation.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"mine_block_workflow","description":"Inspect a specific block, walk within mining reach, mine it, collect nearby drops, and inspect the position again. Stops before mining if the target is air or cannot be identified.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","description":"Target block X coordinate"},"y":{"type":"integer","description":"Target block Y coordinate"},"z":{"type":"integer","description":"Target block Z coordinate"}},"required":["x","y","z"]}}),
         json!({"name":"place_block_workflow","description":"Inspect a target position, refuse to overwrite a non-air block, place the held item or a requested hotbar item, then inspect the result to verify placement.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","description":"Target block X coordinate"},"y":{"type":"integer","description":"Target block Y coordinate"},"z":{"type":"integer","description":"Target block Z coordinate"},"item":{"type":"string","description":"Optional item ID to select from the hotbar before placement"}},"required":["x","y","z"]}}),
+,
+        json!({"name":"world_checkpoint","description":"Save the open world, then capture player state, inventory and recent events as one checkpoint.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"travel_and_verify","description":"Navigate to exact coordinates, then return the resulting player state and target context.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"sprint":{"type":"boolean"}}}}),
+        json!({"name":"region_survey","description":"Inspect non-air blocks and light values across a bounded cuboid. Maximum volume is 32768 blocks.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"}}}}),
+        json!({"name":"loot_collection_report","description":"Record inventory, collect dropped items in a radius, then report inventory changes.","inputSchema":{"type":"object","properties":{"radius":{"type":"integer","minimum":1,"maximum":32}}}}),
+        json!({"name":"combat_engagement_report","description":"Record player condition and nearby entities, hunt the specified entity, then report player and inventory state.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"timeout":{"type":"number","minimum":1,"maximum":120}}}}),
+        json!({"name":"interact_and_inspect","description":"Interact with a block and return the resulting screen and menu state.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"sneak":{"type":"boolean"}}}}),
+        json!({"name":"container_audit","description":"Read a container's contents and compare them with the player's current inventory.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"}}}}),
+        json!({"name":"equip_and_audit","description":"Select a hotbar slot or item and return the resulting inventory and player state.","inputSchema":{"type":"object","properties":{"item":{"type":"string"}}}}),
+        json!({"name":"consume_held_item","description":"Use the currently held item, then report player state and inventory after use.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"world_backup_report","description":"Create a backup of the named saved world and return the updated world list.","inputSchema":{"type":"object","properties":{"folder":{"type":"string"}}}}),
+        json!({"name":"safe_world_exit","description":"Save the current world, then quit the game cleanly.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"effect_setup_report","description":"Apply a status effect and report active effects plus player state.","inputSchema":{"type":"object","properties":{"effect":{"type":"string"},"seconds":{"type":"number","minimum":1,"maximum":3600},"amplifier":{"type":"integer","minimum":0,"maximum":255}}}}),
+        json!({"name":"bulk_build_report","description":"Fill a cuboid with a block, then inspect the resulting non-air block counts.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"},"block":{"type":"string"}}}}),
+        json!({"name":"performance_baseline","description":"Reset frame statistics, run a timed benchmark, then collect current performance and memory reports.","inputSchema":{"type":"object","properties":{"seconds":{"type":"number","minimum":1,"maximum":60}}}}),
+        json!({"name":"settings_snapshot","description":"Return the current game options and Horizon graphics settings together.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"touch_control_audit","description":"Inspect the mobile touch-control layout and current screen widgets.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"chat_send_verify","description":"Send a chat line, then retrieve recent messages to confirm what the game displayed.","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}),
+        json!({"name":"input_cleanup","description":"Stop any running movement/action and release all held keys and mouse buttons.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"time_change_report","description":"Set the world time and return the resulting world/player state.","inputSchema":{"type":"object","properties":{"ticks":{"type":"integer","minimum":0,"maximum":24000}}}}),
+        json!({"name":"inventory_drop_audit","description":"Capture inventory, drop the held item or stack, then report the resulting inventory.","inputSchema":{"type":"object","properties":{"all":{"type":"boolean"}}}}),
     ]
 }
 
@@ -276,6 +297,78 @@ impl Session {
                     "verified_placed":placed_block.is_some_and(|name| !is_air_identifier(name))
                 }))
             }
+
+            "world_checkpoint" => Ok(json!({"save":run(self,&["save"])?,"player":run(self,&["state"])?,"inventory":run(self,&["inventory"])?,"events":run(self,&["events","--limit","20"])?})),
+            "travel_and_verify" => {
+                let coord = |key: &str| -> Result<String, crate::Failure> { args.get(key).and_then(Value::as_i64).map(|v|v.to_string()).ok_or_else(|| crate::Failure{reply:json!({"error":format!("{key} must be an integer")}),status:2}) };
+                let x=coord("x")?; let y=coord("y")?; let z=coord("z")?;
+                let mut words=vec!["goto",x.as_str(),y.as_str(),z.as_str()];
+                if args.get("sprint").and_then(Value::as_bool)==Some(true) { words.push("--sprint"); }
+                Ok(json!({"navigation":run(self,&words)?,"state":run(self,&["state"])?,"target":run(self,&["looking-at"])?}))
+            }
+            "region_survey" => {
+                let keys=["x1","y1","z1","x2","y2","z2"]; let mut v=Vec::new();
+                for k in keys { let n=args.get(k).and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":format!("{k} must be an integer")}),status:2})?; v.push(n.to_string()); }
+                let volume=(v[3].parse::<i64>().unwrap()-v[0].parse::<i64>().unwrap()).abs().saturating_add(1)
+                    .saturating_mul((v[4].parse::<i64>().unwrap()-v[1].parse::<i64>().unwrap()).abs().saturating_add(1))
+                    .saturating_mul((v[5].parse::<i64>().unwrap()-v[2].parse::<i64>().unwrap()).abs().saturating_add(1));
+                if volume>32768 { return Err(crate::Failure{reply:json!({"error":"cuboid exceeds 32768 blocks"}),status:2}); }
+                let r:Vec<&str>=v.iter().map(String::as_str).collect(); let mut b=vec!["blocks"]; b.extend(r.iter().copied()); let mut l=vec!["light"]; l.extend(r.iter().copied());
+                Ok(json!({"blocks":run(self,&b)?,"light":run(self,&l)?}))
+            }
+            "loot_collection_report" => { let radius=number("radius",8,1,32)?; let before=run(self,&["inventory"])?; let collection=run(self,&["collect",&radius.to_string()])?; Ok(json!({"inventory_before":before,"collection":collection,"inventory_after":run(self,&["inventory"])?})) }
+            "combat_engagement_report" => {
+                let id=args.get("id").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"id must be an integer entity ID"}),status:2})?;
+                let timeout=number("timeout",30,1,120)?;
+                let before=run(self,&["state"])?; let nearby=run(self,&["entities","32"])?;
+                let hunt=run(self,&["hunt",&id.to_string(),"--timeout",&timeout.to_string()])?;
+                Ok(json!({"state_before":before,"nearby_entities":nearby,"hunt":hunt,"state_after":run(self,&["state"])?,"inventory_after":run(self,&["inventory"])?}))
+            }
+            "interact_and_inspect" => {
+                let c=|k:&str|args.get(k).and_then(Value::as_i64).map(|v|v.to_string()).ok_or_else(||crate::Failure{reply:json!({"error":format!("{k} must be an integer")}),status:2});
+                let x=c("x")?;let y=c("y")?;let z=c("z")?; let mut w=vec!["interact",x.as_str(),y.as_str(),z.as_str()]; if args.get("sneak").and_then(Value::as_bool)==Some(true){w.push("--sneak");}
+                let action=run(self,&w)?; Ok(json!({"interaction":action,"screen":run(self,&["screen"])?,"menu":run(self,&["menu"])?}))
+            }
+            "container_audit" => {
+                let c=|k:&str|args.get(k).and_then(Value::as_i64).map(|v|v.to_string()).ok_or_else(||crate::Failure{reply:json!({"error":format!("{k} must be an integer")}),status:2});
+                let x=c("x")?;let y=c("y")?;let z=c("z")?;
+                Ok(json!({"container":run(self,&["container",&x,&y,&z])?,"player_inventory":run(self,&["inventory"])?}))
+            }
+            "equip_and_audit" => {
+                let item=args.get("item").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or_else(||crate::Failure{reply:json!({"error":"item is required"}),status:2})?;
+                if item.chars().any(char::is_whitespace){return Err(crate::Failure{reply:json!({"error":"item must be a single item ID or slot number"}),status:2});}
+                let selected=run(self,&["select",item])?; Ok(json!({"selection":selected,"inventory":run(self,&["inventory"])?,"player":run(self,&["state"])?}))
+            }
+            "consume_held_item" => { let before=run(self,&["inventory"])?; let use_result=run(self,&["use-item"])?; Ok(json!({"inventory_before":before,"use":use_result,"state_after":run(self,&["state"])?,"inventory_after":run(self,&["inventory"])?})) }
+            "world_backup_report" => {
+                let folder=args.get("folder").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or_else(||crate::Failure{reply:json!({"error":"folder is required"}),status:2})?;
+                if folder.contains('/')||folder.contains('\\')||folder=="."||folder==".." {return Err(crate::Failure{reply:json!({"error":"folder must be a saved-world folder name"}),status:2});}
+                let backup=run(self,&["world-backup",folder])?; Ok(json!({"backup":backup,"worlds":run(self,&["worlds"])?}))
+            }
+            "safe_world_exit" => Ok(json!({"save":run(self,&["save"])?,"quit":run(self,&["quit"])?})),
+            "effect_setup_report" => {
+                let effect=args.get("effect").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or_else(||crate::Failure{reply:json!({"error":"effect is required"}),status:2})?;
+                if effect.chars().any(char::is_whitespace){return Err(crate::Failure{reply:json!({"error":"effect must be a single effect ID"}),status:2});}
+                let seconds=number("seconds",30,1,3600)?; let amp=number("amplifier",0,0,255)?;
+                let applied=run(self,&["effect",effect,&seconds.to_string(),&amp.to_string()])?;
+                Ok(json!({"effect":applied,"active_effects":run(self,&["effects"])?,"player":run(self,&["state"])?}))
+            }
+            "bulk_build_report" => {
+                let keys=["x1","y1","z1","x2","y2","z2"];let mut v=Vec::new();
+                for k in keys {let n=args.get(k).and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":format!("{k} must be an integer")}),status:2})?;v.push(n.to_string());}
+                let block=args.get("block").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or_else(||crate::Failure{reply:json!({"error":"block is required"}),status:2})?;
+                if block.chars().any(char::is_whitespace){return Err(crate::Failure{reply:json!({"error":"block must be a single block state"}),status:2});}
+                let mut w=vec!["fill"];w.extend(v.iter().map(String::as_str));w.push(block);let fill=run(self,&w)?;
+                let r:Vec<&str>=v.iter().map(String::as_str).collect();let mut b=vec!["blocks"];b.extend(r);
+                Ok(json!({"fill":fill,"verification":run(self,&b)?}))
+            }
+            "performance_baseline" => {let secs=number("seconds",5,1,60)?;let reset=run(self,&["stats","reset"])?;let benchmark=run(self,&["bench",&secs.to_string()])?;Ok(json!({"reset":reset,"benchmark":benchmark,"performance":run(self,&["perf"])?,"memory":run(self,&["memory"])?}))}
+            "settings_snapshot" => Ok(json!({"game_options":run(self,&["options-get"])?,"graphics_options":run(self,&["graphics-get"])?})),
+            "touch_control_audit" => Ok(json!({"touch_layout":run(self,&["touch-layout"])?,"screen_widgets":run(self,&["ui"])?})),
+            "chat_send_verify" => {let msg=args.get("text").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or_else(||crate::Failure{reply:json!({"error":"text is required"}),status:2})?;let sent=run(self,&["chat",msg])?;Ok(json!({"sent":sent,"recent_messages":run(self,&["messages","10"])?}))}
+            "input_cleanup" => Ok(json!({"stop":run(self,&["stop"])?,"release":run(self,&["release"])?})),
+            "time_change_report" => {let ticks=args.get("ticks").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"ticks must be an integer"}),status:2})?;let changed=run(self,&["time",&ticks.to_string()])?;Ok(json!({"time_change":changed,"state":run(self,&["state"])?}))}
+            "inventory_drop_audit" => {let before=run(self,&["inventory"])?;let drop=if args.get("all").and_then(Value::as_bool)==Some(true){run(self,&["drop","all"])?}else{run(self,&["drop"])?};Ok(json!({"inventory_before":before,"drop":drop,"inventory_after":run(self,&["inventory"])?}))}
             _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
         }
     }
@@ -512,7 +605,7 @@ mod tests {
     #[test]
     fn place_block_workflow_is_registered_with_optional_item() {
         let list = tools();
-        let tool = list.iter().find(|t| t["name"] == "place_block_workflow").unwrap();
+        let tool = list.iter().find(|t| t["name"] == "place_block_workflow" | "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["x","y","z"]));
         assert_eq!(tool["inputSchema"]["properties"]["item"]["type"], "string");
         assert!(is_air_identifier("minecraft:air"));
