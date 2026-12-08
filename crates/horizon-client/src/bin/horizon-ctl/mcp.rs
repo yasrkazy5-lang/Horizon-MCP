@@ -395,7 +395,8 @@ impl Session {
                             let direction=step.get("direction").and_then(Value::as_str).filter(|d|["forward","back","left","right"].contains(d)).ok_or_else(||crate::Failure{reply:json!({"error":format!("step {} requires a valid direction",index+1)}),status:2})?;
                             let seconds=step.get("seconds").and_then(Value::as_f64).unwrap_or(1.0);
                             if !(0.1..=10.0).contains(&seconds) { return Err(crate::Failure{reply:json!({"error":format!("step {} seconds must be between 0.1 and 10",index+1),"completed":results}),status:2}); }
-                            let mut w=vec!["move",direction,&seconds.to_string()];
+                            let seconds_arg=seconds.to_string();
+                            let mut w=vec!["move",direction,seconds_arg.as_str()];
                             if step.get("sprint").and_then(Value::as_bool)==Some(true) {w.push("--sprint");}
                             if step.get("sneak").and_then(Value::as_bool)==Some(true) {w.push("--sneak");}
                             run(self,&w)
