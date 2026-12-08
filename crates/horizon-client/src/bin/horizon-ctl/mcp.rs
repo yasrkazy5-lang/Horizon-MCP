@@ -48,6 +48,10 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"input_cleanup","description":"Stop any running movement/action and release all held keys and mouse buttons.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"time_change_report","description":"Set the world time and return the resulting world/player state.","inputSchema":{"type":"object","properties":{"ticks":{"type":"integer","minimum":0,"maximum":24000}},"required":["ticks"]}}),
         json!({"name":"inventory_drop_audit","description":"Capture inventory, drop the held item or stack, then report the resulting inventory.","inputSchema":{"type":"object","properties":{"all":{"type":"boolean"}}}}),
+
+        json!({"name":"game_follow_entity","description":"Follow a nearby player or mob by refreshing its position and pathfinding toward it for a bounded duration. Stops if the entity disappears.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"duration":{"type":"integer","minimum":1,"maximum":30},"stop_distance":{"type":"number","minimum":1,"maximum":8}},"required":["id"]}}),
+        json!({"name":"game_combat_ai","description":"Check player health before combat. If health is low, retreat or optionally raise a held shield; otherwise engage the specified entity.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"min_health":{"type":"number","minimum":1,"maximum":20},"shield_item":{"type":"string"},"timeout":{"type":"integer","minimum":1,"maximum":60}},"required":["id"]}}),
+        json!({"name":"game_emergency","description":"Read player health and take a bounded emergency action: retreat when health is low, optionally select and hold a supplied shield item, and report the result.","inputSchema":{"type":"object","properties":{"min_health":{"type":"number","minimum":1,"maximum":20},"retreat_seconds":{"type":"integer","minimum":1,"maximum":8},"shield_item":{"type":"string"}}}}),
     ]
 }
 
@@ -55,7 +59,7 @@ fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
         "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
-        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit")
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency")
 }
 
 fn tools() -> Vec<Value> {
@@ -134,6 +138,18 @@ fn block_identifier(value: &Value) -> Option<&str> {
 
 fn is_air_identifier(name: &str) -> bool {
     matches!(name.rsplit(':').next().unwrap_or(name), "air" | "cave_air" | "void_air")
+}
+
+fn entity_by_id(reply: &Value, id: i64) -> Option<Value> {
+    reply["entities"].as_array()?.iter().find(|e| e["id"].as_i64() == Some(id)).cloned()
+}
+
+/// Prefer explicit player health; never infer it from a crosshair target or nearby entity.
+fn player_health(state: &Value) -> Option<f64> {
+    state["player"]["health"].as_f64()
+        .or_else(|| state["player"]["health"].as_i64().map(|v| v as f64))
+        .or_else(|| state["health"].as_f64())
+        .or_else(|| state["health"].as_i64().map(|v| v as f64))
 }
 
 impl Session {
@@ -367,6 +383,71 @@ impl Session {
             "chat_send_verify" => {let msg=args.get("text").and_then(Value::as_str).filter(|s|!s.trim().is_empty()).ok_or_else(||crate::Failure{reply:json!({"error":"text is required"}),status:2})?;let sent=run(self,&["chat",msg])?;Ok(json!({"sent":sent,"recent_messages":run(self,&["messages","10"])?}))}
             "input_cleanup" => Ok(json!({"stop":run(self,&["stop"])?,"release":run(self,&["release"])?})),
             "time_change_report" => {let ticks=args.get("ticks").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"ticks must be an integer"}),status:2})?;let changed=run(self,&["time",&ticks.to_string()])?;Ok(json!({"time_change":changed,"state":run(self,&["state"])?}))}
+
+            "game_follow_entity" => {
+                let id=args.get("id").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"id must be an integer entity ID"}),status:2})?;
+                let duration=number("duration",10,1,30)?;
+                let stop_distance=args.get("stop_distance").and_then(Value::as_f64).unwrap_or(2.5);
+                if !(1.0..=8.0).contains(&stop_distance) { return Err(crate::Failure{reply:json!({"error":"stop_distance must be between 1 and 8"}),status:2}); }
+                let deadline=std::time::Instant::now()+std::time::Duration::from_secs(duration as u64);
+                let mut steps=0; let mut last=Value::Null; let mut navigation=Value::Null;
+                loop {
+                    let scan=run(self,&["entities","48"])?;
+                    let Some(entity)=entity_by_id(&scan,id) else {
+                        return Ok(json!({"followed":false,"reason":"entity_not_found","steps":steps,"last_seen":last}));
+                    };
+                    last=entity.clone();
+                    let distance=entity["distance"].as_f64().unwrap_or(f64::MAX);
+                    if distance<=stop_distance { return Ok(json!({"followed":true,"reason":"within_stop_distance","steps":steps,"distance":distance,"entity":last,"navigation":navigation})); }
+                    let pos=entity["pos"].as_array().filter(|p|p.len()>=3).ok_or_else(||crate::Failure{reply:json!({"error":"entity reply has no 3D position","entity":entity}),status:1})?;
+                    let xyz:Vec<String>=pos.iter().take(3).map(|v|v.to_string()).collect();
+                    navigation=run(self,&["goto",&xyz[0],&xyz[1],&xyz[2],"--near",&stop_distance.to_string(),"--timeout","3"])?;
+                    steps+=1;
+                    if std::time::Instant::now()>=deadline { break; }
+                }
+                Ok(json!({"followed":true,"reason":"duration_reached","steps":steps,"last_seen":last,"navigation":navigation}))
+            }
+            "game_combat_ai" => {
+                let id=args.get("id").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"id must be an integer entity ID"}),status:2})?;
+                let min_health=args.get("min_health").and_then(Value::as_f64).unwrap_or(8.0);
+                if !(1.0..=20.0).contains(&min_health) { return Err(crate::Failure{reply:json!({"error":"min_health must be between 1 and 20"}),status:2}); }
+                let state=run(self,&["state"])?;
+                let health=player_health(&state).ok_or_else(||crate::Failure{reply:json!({"error":"player health is not present in the state reply; refusing autonomous combat","state":state}),status:1})?;
+                let inventory=run(self,&["inventory"])?;
+                if health<=min_health {
+                    let mut shield=Value::Null;
+                    if let Some(item)=args.get("shield_item").and_then(Value::as_str).filter(|v|!v.trim().is_empty()) {
+                        if item.chars().any(char::is_whitespace) { return Err(crate::Failure{reply:json!({"error":"shield_item must be a single item ID"}),status:2}); }
+                        let _selected=run(self,&["select",item])?;
+                        shield=run(self,&["use-item","--hold","2"])?;
+                    }
+                    let retreat=run(self,&["move","back","3","--sprint"])?;
+                    Ok(json!({"decision":"retreat","health":health,"threshold":min_health,"retreat":retreat,"shield_action":shield,"inventory_before":inventory,"state_after":run(self,&["state"])?}))
+                } else {
+                    let timeout=number("timeout",30,1,60)?;
+                    let target=run(self,&["entities","48"])?;
+                    if entity_by_id(&target,id).is_none() { return Err(crate::Failure{reply:json!({"error":"target entity is not nearby","entities":target}),status:1}); }
+                    let combat=run(self,&["hunt",&id.to_string(),"--timeout",&timeout.to_string()])?;
+                    Ok(json!({"decision":"engage","health_before":health,"combat":combat,"state_after":run(self,&["state"])?,"inventory_before":inventory,"inventory_after":run(self,&["inventory"])?}))
+                }
+            }
+            "game_emergency" => {
+                let min_health=args.get("min_health").and_then(Value::as_f64).unwrap_or(8.0);
+                if !(1.0..=20.0).contains(&min_health) { return Err(crate::Failure{reply:json!({"error":"min_health must be between 1 and 20"}),status:2}); }
+                let seconds=number("retreat_seconds",3,1,8)?;
+                let state=run(self,&["state"])?;
+                let health=player_health(&state).ok_or_else(||crate::Failure{reply:json!({"error":"player health is not present in the state reply; cannot safely choose an emergency action","state":state}),status:1})?;
+                if health>min_health { return Ok(json!({"action":"none","reason":"health_above_threshold","health":health,"threshold":min_health,"state":state})); }
+                let inventory=run(self,&["inventory"])?;
+                let mut shield=Value::Null;
+                if let Some(item)=args.get("shield_item").and_then(Value::as_str).filter(|v|!v.trim().is_empty()) {
+                    if item.chars().any(char::is_whitespace) { return Err(crate::Failure{reply:json!({"error":"shield_item must be a single item ID"}),status:2}); }
+                    let _selected=run(self,&["select",item])?;
+                    shield=run(self,&["use-item","--hold","2"])?;
+                }
+                let retreat=run(self,&["move","back",&seconds.to_string(),"--sprint"])?;
+                Ok(json!({"action":"retreat","health_before":health,"threshold":min_health,"retreat":retreat,"shield_action":shield,"inventory_before":inventory,"state_after":run(self,&["state"])?}))
+            }
             "inventory_drop_audit" => {let before=run(self,&["inventory"])?;let drop=if args.get("all").and_then(Value::as_bool)==Some(true){run(self,&["drop","all"])?}else{run(self,&["drop"])?};Ok(json!({"inventory_before":before,"drop":drop,"inventory_after":run(self,&["inventory"])?}))}
             _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
         }
@@ -611,6 +692,20 @@ mod tests {
         assert!(!is_air_identifier("minecraft:oak_planks"));
     }
 
+
+    #[test]
+    fn autonomous_tools_are_registered_and_health_is_fail_closed() {
+        let list=tools();
+        for name in ["game_follow_entity","game_combat_ai","game_emergency"] {
+            assert!(list.iter().any(|tool|tool["name"]==name));
+            assert!(is_extra_tool(name));
+        }
+        assert_eq!(player_health(&json!({"player":{"health":7.5}})),Some(7.5));
+        assert_eq!(player_health(&json!({"health":6})),Some(6.0));
+        assert_eq!(player_health(&json!({"target":{"health":1},"player":{}})),None);
+        let reply=json!({"entities":[{"id":42,"pos":[1,2,3],"health":10}]});
+        assert_eq!(entity_by_id(&reply,42).unwrap()["pos"][1],2);
+    }
 
     #[test]
     fn all_new_workflows_are_registered_and_dispatchable() {
