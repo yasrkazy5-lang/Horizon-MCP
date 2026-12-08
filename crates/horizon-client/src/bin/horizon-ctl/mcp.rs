@@ -14,23 +14,25 @@ fn server() -> horizon_mcp::Server<'static> {
     horizon_mcp::Server::new("horizon-ctl", horizon_core::release::VERSION, INSTRUCTIONS)
 }
 
-const EXTRA_TOOLS: &[(&str, &str, Value)] = &[
-    ("survival_assessment", "Combine player health, food, inventory and nearby entities into one survival snapshot.", json!({"type":"object","properties":{"radius":{"type":"number","description":"Nearby entity radius in blocks; defaults to 16"}}})),
-    ("combat_assessment", "Inspect player combat condition and nearby entities before engaging.", json!({"type":"object","properties":{"radius":{"type":"number","description":"Entity scan radius; defaults to 24"}}})),
-    ("exploration_assessment", "Summarize player location, dimension, environment and nearby entities for exploration.", json!({"type":"object","properties":{"radius":{"type":"number","description":"Entity scan radius; defaults to 32"}}})),
-    ("building_area_inspection", "Inspect a cuboid's non-air blocks and stored light values; requires two opposite block corners.", json!({"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"}},"required":["x1","y1","z1","x2","y2","z2"]})),
-    ("world_performance_report", "Combine game status, memory census and performance statistics into one diagnostic report.", json!({"type":"object","properties":{}})),
-    ("recent_activity_report", "Combine recent game events and chat/system messages into one activity report.", json!({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100}}})),
-    ("target_context_report", "Inspect the crosshair target and player state together to give the AI interaction context.", json!({"type":"object","properties":{}})),
-    ("resource_finder", "Find the nearest loaded blocks of a requested block type within a chosen radius.", json!({"type":"object","properties":{"block":{"type":"string","description":"Block ID, such as diamond_ore or oak_log"},"radius":{"type":"integer","minimum":1,"maximum":64}},"required":["block"]})),
-    ("inventory_audit", "Combine inventory contents and player state to help decide what to keep, equip or gather.", json!({"type":"object","properties":{}})),
-    ("screen_context_report", "Combine the active screen, visible buttons, slots and menu details for UI automation.", json!({"type":"object","properties":{}})),
-];
-
 fn extra_tools() -> Vec<Value> {
-    EXTRA_TOOLS.iter().map(|(name, description, schema)| json!({
-        "name": name, "description": description, "inputSchema": schema
-    })).collect()
+    vec![
+        json!({"name":"survival_assessment","description":"Combine player health, food, inventory and nearby entities into one survival snapshot.","inputSchema":{"type":"object","properties":{"radius":{"type":"number","description":"Nearby entity radius in blocks; defaults to 16"}}}}),
+        json!({"name":"combat_assessment","description":"Inspect player combat condition and nearby entities before engaging.","inputSchema":{"type":"object","properties":{"radius":{"type":"number","description":"Entity scan radius; defaults to 24"}}}}),
+        json!({"name":"exploration_assessment","description":"Summarize player location, dimension, environment and nearby entities for exploration.","inputSchema":{"type":"object","properties":{"radius":{"type":"number","description":"Entity scan radius; defaults to 32"}}}}),
+        json!({"name":"building_area_inspection","description":"Inspect a cuboid's non-air blocks and stored light values; requires two opposite block corners.","inputSchema":{"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"}},"required":["x1","y1","z1","x2","y2","z2"]}}),
+        json!({"name":"world_performance_report","description":"Combine game status, memory census and performance statistics into one diagnostic report.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"recent_activity_report","description":"Combine recent game events and chat/system messages into one activity report.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100}}}}),
+        json!({"name":"target_context_report","description":"Inspect the crosshair target and player state together to give the AI interaction context.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"resource_finder","description":"Find the nearest loaded blocks of a requested block type within a chosen radius.","inputSchema":{"type":"object","properties":{"block":{"type":"string","description":"Block ID, such as diamond_ore or oak_log"},"radius":{"type":"integer","minimum":1,"maximum":64}},"required":["block"]}}),
+        json!({"name":"inventory_audit","description":"Combine inventory contents and player state to help decide what to keep, equip or gather.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"screen_context_report","description":"Combine the active screen, visible buttons, slots and menu details for UI automation.","inputSchema":{"type":"object","properties":{}}}),
+    ]
+}
+
+fn is_extra_tool(name: &str) -> bool {
+    matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
+        "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
+        "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report")
 }
 
 fn tools() -> Vec<Value> {
@@ -183,7 +185,7 @@ impl Session {
     /// One tool call: (content blocks, is_error).
     fn call_tool(&mut self, name: &str, args: &Value) -> (Vec<Value>, bool) {
         let text = |v: &Value| json!({ "type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default() });
-        if EXTRA_TOOLS.iter().any(|(tool, _, _)| *tool == name) {
+        if is_extra_tool(name) {
             return match self.call_extra_tool(name, args) {
                 Ok(value) => (vec![text(&value)], false),
                 Err(f) => (vec![text(&f.reply)], true),
