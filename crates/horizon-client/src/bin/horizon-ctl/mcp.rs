@@ -53,14 +53,20 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"game_follow_entity","description":"Follow a nearby player or mob by refreshing its position and pathfinding toward it for a bounded duration. Stops if the entity disappears.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"duration":{"type":"integer","minimum":1,"maximum":30},"stop_distance":{"type":"number","minimum":1,"maximum":8}},"required":["id"]}}),
         json!({"name":"game_combat_ai","description":"Check player health before combat. If health is low, retreat or optionally raise a held shield; otherwise engage the specified entity.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"min_health":{"type":"number","minimum":1,"maximum":20},"shield_item":{"type":"string"},"timeout":{"type":"integer","minimum":1,"maximum":60}},"required":["id"]}}),
         json!({"name":"game_emergency","description":"Read player health and take a bounded emergency action: retreat when health is low, optionally select and hold a supplied shield item, and report the result.","inputSchema":{"type":"object","properties":{"min_health":{"type":"number","minimum":1,"maximum":20},"retreat_seconds":{"type":"integer","minimum":1,"maximum":8},"shield_item":{"type":"string"}}}}),
-    ]
+
+        json!({"name":"player_input","description":"Hold several movement keys at the same time for a bounded duration, then release all inputs even if the wait fails. Useful for combinations such as W+Shift+Space.","inputSchema":{"type":"object","properties":{"keys":{"type":"array","items":{"type":"string","enum":["w","a","s","d","space","shift","ctrl","alt"]},"minItems":1,"maxItems":6},"duration":{"type":"number","minimum":0.05,"maximum":5}},"required":["keys"]}}),
+        json!({"name":"combat_block","description":"Raise or hold the currently selected shield/item by holding use-item for a bounded duration. Optionally select a shield item first.","inputSchema":{"type":"object","properties":{"shield_item":{"type":"string"},"duration":{"type":"number","minimum":0.2,"maximum":5}}}}),
+        json!({"name":"combat_target_info","description":"Find a specific nearby entity and return its raw entity data, including health and distance when the game exposes them, alongside the player's state.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"radius":{"type":"integer","minimum":1,"maximum":64}},"required":["id"]}}),
+        json!({"name":"combat_dodge","description":"Perform a short evasive movement in a chosen direction, sprinting and jumping, with a strict duration limit.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","back","forward"]},"duration":{"type":"number","minimum":0.2,"maximum":2}}}}),
+        json!({"name":"inventory_equip","description":"Move an item from an inventory slot onto the chosen armor slot (head, chest, legs or feet), using the game's normal slot-click behavior.","inputSchema":{"type":"object","properties":{"item_slot":{"type":"integer","minimum":0,"maximum":35},"armor_slot":{"type":"string","enum":["head","chest","legs","feet"]}},"required":["item_slot","armor_slot"]}}),
+        json!({"name":"inventory_swap_hands","description":"Swap the main-hand and off-hand items using Minecraft's default swap-hands key (F).","inputSchema":{"type":"object","properties":{}}}),    ]
 }
 
 fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
         "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
-        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence")
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands")
 }
 
 fn tools() -> Vec<Value> {
@@ -498,6 +504,74 @@ impl Session {
                 Ok(json!({"action":"retreat","health_before":health,"threshold":min_health,"retreat":retreat,"shield_action":shield,"inventory_before":inventory,"state_after":run(self,&["state"])?}))
             }
             "inventory_drop_audit" => {let before=run(self,&["inventory"])?;let drop=if args.get("all").and_then(Value::as_bool)==Some(true){run(self,&["drop","all"])?}else{run(self,&["drop"])?};Ok(json!({"inventory_before":before,"drop":drop,"inventory_after":run(self,&["inventory"])?}))}
+
+            "player_input" => {
+                let keys=args.get("keys").and_then(Value::as_array).filter(|v|!v.is_empty() && v.len()<=6).ok_or_else(||crate::Failure{reply:json!({"error":"keys must contain 1 to 6 supported key names"}),status:2})?;
+                let duration=args.get("duration").and_then(Value::as_f64).unwrap_or(1.0);
+                if !(0.05..=5.0).contains(&duration) { return Err(crate::Failure{reply:json!({"error":"duration must be between 0.05 and 5 seconds"}),status:2}); }
+                let allowed=["w","a","s","d","space","shift","ctrl","alt"];
+                let mut pressed=Vec::<String>::new();
+                for value in keys {
+                    let key=value.as_str().filter(|k|allowed.contains(k)).ok_or_else(||crate::Failure{reply:json!({"error":"unsupported key; use w, a, s, d, space, shift, ctrl or alt"}),status:2})?;
+                    if pressed.iter().any(|v|v==key) { return Err(crate::Failure{reply:json!({"error":format!("duplicate key: {key}")}),status:2}); }
+                    pressed.push(key.to_owned());
+                }
+                for key in &pressed {
+                    if let Err(f)=run(self,&["key",key,"down"]) {
+                        let _=run(self,&["release"]);
+                        return Err(f);
+                    }
+                }
+                let ticks=((duration*20.0).ceil() as i64).clamp(1,100);
+                let wait=run(self,&["wait",&ticks.to_string()]);
+                let release=run(self,&["release"]);
+                match (wait,release) {
+                    (Ok(waited),Ok(released))=>Ok(json!({"keys":pressed,"duration_seconds":duration,"wait":waited,"released":released})),
+                    (Err(f),_)=>Err(f),
+                    (_,Err(f))=>Err(f),
+                }
+            }
+            "combat_block" => {
+                if let Some(item)=args.get("shield_item").and_then(Value::as_str).filter(|v|!v.trim().is_empty()) {
+                    if item.chars().any(char::is_whitespace) { return Err(crate::Failure{reply:json!({"error":"shield_item must be a single item ID"}),status:2}); }
+                    run(self,&["select",item])?;
+                }
+                let duration=args.get("duration").and_then(Value::as_f64).unwrap_or(1.0);
+                if !(0.2..=5.0).contains(&duration) { return Err(crate::Failure{reply:json!({"error":"duration must be between 0.2 and 5 seconds"}),status:2}); }
+                let hold=duration.to_string();
+                let result=run(self,&["use-item","--hold",&hold])?;
+                Ok(json!({"blocked_for_seconds":duration,"use_item":result,"state":run(self,&["state"])?}))
+            }
+            "combat_target_info" => {
+                let id=args.get("id").and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":"id must be an integer entity ID"}),status:2})?;
+                let radius=number("radius",32,1,64)?;
+                let nearby=run(self,&["entities",&radius.to_string()])?;
+                let target=entity_by_id(&nearby,id).ok_or_else(||crate::Failure{reply:json!({"error":"target entity was not found within the requested radius","entities":nearby}),status:1})?;
+                Ok(json!({"target":target,"player":run(self,&["state"])?}))
+            }
+            "combat_dodge" => {
+                let direction=args.get("direction").and_then(Value::as_str).unwrap_or("back");
+                if !["left","right","back","forward"].contains(&direction) { return Err(crate::Failure{reply:json!({"error":"direction must be left, right, back or forward"}),status:2}); }
+                let duration=args.get("duration").and_then(Value::as_f64).unwrap_or(0.6);
+                if !(0.2..=2.0).contains(&duration) { return Err(crate::Failure{reply:json!({"error":"duration must be between 0.2 and 2 seconds"}),status:2}); }
+                let seconds=duration.to_string();
+                let movement=run(self,&["move",direction,&seconds,"--sprint","--jump"])?;
+                Ok(json!({"direction":direction,"duration_seconds":duration,"movement":movement,"state_after":run(self,&["state"])?}))
+            }
+            "inventory_equip" => {
+                let slot=args.get("item_slot").and_then(Value::as_i64).filter(|v|(0..=35).contains(v)).ok_or_else(||crate::Failure{reply:json!({"error":"item_slot must be an inventory slot from 0 to 35"}),status:2})?;
+                let armor=args.get("armor_slot").and_then(Value::as_str).ok_or_else(||crate::Failure{reply:json!({"error":"armor_slot is required"}),status:2})?;
+                let armor_slot=match armor {"head"=>"500","chest"=>"501","legs"=>"502","feet"=>"503",_=>return Err(crate::Failure{reply:json!({"error":"armor_slot must be head, chest, legs or feet"}),status:2})};
+                let source=slot.to_string();
+                let before=run(self,&["inventory"])?;
+                let picked=run(self,&["click-slot",&source])?;
+                let equipped=run(self,&["click-slot",armor_slot])?;
+                Ok(json!({"inventory_before":before,"source_slot":slot,"armor_slot":armor,"pickup":picked,"equip":equipped,"inventory_after":run(self,&["inventory"])?}))
+            }
+            "inventory_swap_hands" => {
+                let result=run(self,&["key","f","tap"])?;
+                Ok(json!({"swapped":true,"input":result,"inventory_after":run(self,&["inventory"])?}))
+            }
             _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
         }
     }
@@ -763,6 +837,20 @@ mod tests {
         assert_eq!(player_health(&json!({"target":{"health":1},"player":{}})),None);
         let reply=json!({"entities":[{"id":42,"pos":[1,2,3],"health":10}]});
         assert_eq!(entity_by_id(&reply,42).unwrap()["pos"][1],2);
+    }
+
+
+    #[test]
+    fn player_combat_and_inventory_tools_are_registered() {
+        let list=tools();
+        for name in ["player_input","combat_block","combat_target_info","combat_dodge","inventory_equip","inventory_swap_hands"] {
+            assert!(list.iter().any(|tool|tool["name"]==name),"missing {name}");
+            assert!(is_extra_tool(name),"not routed: {name}");
+        }
+        let input=list.iter().find(|tool|tool["name"]=="player_input").unwrap();
+        assert_eq!(input["inputSchema"]["properties"]["keys"]["maxItems"],6);
+        let equip=list.iter().find(|tool|tool["name"]=="inventory_equip").unwrap();
+        assert_eq!(equip["inputSchema"]["properties"]["item_slot"]["maximum"],35);
     }
 
     #[test]
