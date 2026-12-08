@@ -63,14 +63,18 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"inventory_control","description":"Manage the player inventory in a bounded batch: click or split stacks, place one item, move or swap stacks between hotbar/main inventory/armor/offhand slots, shift-transfer stacks, select hotbar items, swap hands, and drop held items. Slots: 0-8 hotbar, 9-35 main inventory, 500-503 armor, 504 offhand. Start with the inventory screen closed.","inputSchema":{"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","right_click","shift_click","move","swap","split_stack","place_one","select_hotbar","swap_hands","drop_held","drop_held_stack"]},"slot":{"type":"integer","minimum":0,"maximum":504},"from":{"type":"integer","minimum":0,"maximum":504},"to":{"type":"integer","minimum":0,"maximum":504},"hotbar_slot":{"type":"integer","minimum":0,"maximum":8}},"required":["action"]}}},"required":["operations"]}}),
 
         json!({"name":"crafting_inventory","description":"Craft using the player's 2x2 personal crafting grid. Provide four cells in row-major order; each non-null cell is the source inventory slot (0-35) supplying one ingredient. Null means empty. The tool places ingredients, shift-clicks the result to craft as many as possible, then reports inventory and menu state.","inputSchema":{"type":"object","properties":{"grid":{"type":"array","minItems":4,"maxItems":4,"items":{"type":["integer","null"],"minimum":0,"maximum":35}}},"required":["grid"]}}),
-        json!({"name":"crafting_table","description":"Craft using an already placed crafting table. Opens the table at x,y,z, uses its 3x3 grid, places ingredients from inventory slots 0-35 in row-major order (null means empty), then shift-clicks the result to craft as many as possible.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"grid":{"type":"array","minItems":9,"maxItems":9,"items":{"type":["integer","null"],"minimum":0,"maximum":35}}},"required":["x","y","z","grid"]}}),    ]
+        json!({"name":"crafting_table","description":"Craft using an already placed crafting table. Opens the table at x,y,z, uses its 3x3 grid, places ingredients from inventory slots 0-35 in row-major order (null means empty), then shift-clicks the result to craft as many as possible.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"grid":{"type":"array","minItems":9,"maxItems":9,"items":{"type":["integer","null"],"minimum":0,"maximum":35}}},"required":["x","y","z","grid"]}}),
+
+        json!({"name":"entity_interaction_verify","description":"Safely find a nearby entity by ID, interact with it once, then report the interaction result, player state, inventory and recent events. Useful for villagers, mounts and other interactable mobs.","inputSchema":{"type":"object","properties":{"id":{"type":"integer","description":"Entity ID from the entities tool"},"radius":{"type":"integer","minimum":1,"maximum":64,"description":"Search radius; defaults to 16 blocks"}},"required":["id"]}}),
+        json!({"name":"respawn_recovery_workflow","description":"Recover after death: request respawn, wait until the player and world are ready, then report player state, inventory and recent respawn events. Call only while the death screen is open.","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"game_session_diagnostics","description":"Collect a compact troubleshooting bundle for the current game session: protocol/game hello, runtime status, recent events, recent input origins and the last 80 log lines.","inputSchema":{"type":"object","properties":{}}}),    ]
 }
 
 fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
         "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
-        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands" | "inventory_control" | "crafting_inventory" | "crafting_table")
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands" | "inventory_control" | "crafting_inventory" | "crafting_table" | "entity_interaction_verify" | "respawn_recovery_workflow" | "game_session_diagnostics")
 }
 
 fn tools() -> Vec<Value> {
@@ -584,6 +588,43 @@ impl Session {
                 let result=run(self,&["key","f","tap"])?;
                 Ok(json!({"swapped":true,"input":result,"inventory_after":run(self,&["inventory"])?}))
             },
+
+            "entity_interaction_verify" => {
+                let id=args.get("id").and_then(Value::as_i64)
+                    .ok_or_else(||crate::Failure{reply:json!({"error":"id must be an integer entity ID"}),status:2})?;
+                let radius=number("radius",16,1,64)?;
+                let nearby=run(self,&["entities",&radius.to_string()])?;
+                let target=entity_by_id(&nearby,id).ok_or_else(||crate::Failure{
+                    reply:json!({"error":"entity was not found within the requested radius; no interaction was attempted","entities":nearby}),
+                    status:1
+                })?;
+                let interaction=run(self,&["interact-entity",&id.to_string()])?;
+                Ok(json!({
+                    "target":target,
+                    "interaction":interaction,
+                    "player_after":run(self,&["state"])?,
+                    "inventory_after":run(self,&["inventory"])?,
+                    "recent_events":run(self,&["events","--limit","10"])?
+                }))
+            },
+            "respawn_recovery_workflow" => {
+                let respawn=run(self,&["respawn"])?;
+                let ready=run(self,&["wait-ready","30"])?;
+                Ok(json!({
+                    "respawn":respawn,
+                    "world_ready":ready,
+                    "player_after":run(self,&["state"])?,
+                    "inventory_after":run(self,&["inventory"])?,
+                    "recent_events":run(self,&["events","--limit","20"])?
+                }))
+            },
+            "game_session_diagnostics" => Ok(json!({
+                "hello":run(self,&["hello"])?,
+                "status":run(self,&["status"])?,
+                "recent_events":run(self,&["events","--limit","40"])?,
+                "recent_input":run(self,&["input-log","--limit","40"])?,
+                "logs":run(self,&["logs","--lines","80"])?
+            })),
             "crafting_inventory" | "crafting_table" => {
                 let table=name=="crafting_table";
                 let grid=args.get("grid").and_then(Value::as_array)
@@ -988,6 +1029,12 @@ mod tests {
         assert_eq!(personal["inputSchema"]["properties"]["grid"]["minItems"],4);
         let table=list.iter().find(|tool|tool["name"]=="crafting_table").unwrap();
         assert_eq!(table["inputSchema"]["properties"]["grid"]["maxItems"],9);
+        for name in ["entity_interaction_verify","respawn_recovery_workflow","game_session_diagnostics"] {
+            assert!(list.iter().any(|tool|tool["name"]==name),"missing {name}");
+            assert!(is_extra_tool(name),"not routed: {name}");
+        }
+        let entity=list.iter().find(|tool|tool["name"]=="entity_interaction_verify").unwrap();
+        assert_eq!(entity["inputSchema"]["required"],json!(["id"]));
     }
 
     #[test]
