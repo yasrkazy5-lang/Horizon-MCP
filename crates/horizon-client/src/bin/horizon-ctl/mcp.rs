@@ -55,7 +55,8 @@ fn extra_tools() -> Vec<Value> {
 fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
-        "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report")
+        "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit")
 }
 
 fn tools() -> Vec<Value> {
@@ -309,9 +310,8 @@ impl Session {
             "region_survey" => {
                 let keys=["x1","y1","z1","x2","y2","z2"]; let mut v=Vec::new();
                 for k in keys { let n=args.get(k).and_then(Value::as_i64).ok_or_else(||crate::Failure{reply:json!({"error":format!("{k} must be an integer")}),status:2})?; v.push(n.to_string()); }
-                let volume=(v[3].parse::<i64>().unwrap()-v[0].parse::<i64>().unwrap()).abs().saturating_add(1)
-                    .saturating_mul((v[4].parse::<i64>().unwrap()-v[1].parse::<i64>().unwrap()).abs().saturating_add(1))
-                    .saturating_mul((v[5].parse::<i64>().unwrap()-v[2].parse::<i64>().unwrap()).abs().saturating_add(1));
+                let span = |a: &str, b: &str| -> i128 { (a.parse::<i128>().unwrap() - b.parse::<i128>().unwrap()).abs() + 1 };
+                let volume=span(&v[3],&v[0]).saturating_mul(span(&v[4],&v[1])).saturating_mul(span(&v[5],&v[2]));
                 if volume>32768 { return Err(crate::Failure{reply:json!({"error":"cuboid exceeds 32768 blocks"}),status:2}); }
                 let r:Vec<&str>=v.iter().map(String::as_str).collect(); let mut b=vec!["blocks"]; b.extend(r.iter().copied()); let mut l=vec!["light"]; l.extend(r.iter().copied());
                 Ok(json!({"blocks":run(self,&b)?,"light":run(self,&l)?}))
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn place_block_workflow_is_registered_with_optional_item() {
         let list = tools();
-        let tool = list.iter().find(|t| t["name"] == "place_block_workflow" | "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit").unwrap();
+        let tool = list.iter().find(|t| t["name"] == "place_block_workflow").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["x","y","z"]));
         assert_eq!(tool["inputSchema"]["properties"]["item"]["type"], "string");
         assert!(is_air_identifier("minecraft:air"));
