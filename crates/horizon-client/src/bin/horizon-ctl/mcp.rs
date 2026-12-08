@@ -14,8 +14,27 @@ fn server() -> horizon_mcp::Server<'static> {
     horizon_mcp::Server::new("horizon-ctl", horizon_core::release::VERSION, INSTRUCTIONS)
 }
 
+const EXTRA_TOOLS: &[(&str, &str, Value)] = &[
+    ("survival_assessment", "Combine player health, food, inventory and nearby entities into one survival snapshot.", json!({"type":"object","properties":{"radius":{"type":"number","description":"Nearby entity radius in blocks; defaults to 16"}}})),
+    ("combat_assessment", "Inspect player combat condition and nearby entities before engaging.", json!({"type":"object","properties":{"radius":{"type":"number","description":"Entity scan radius; defaults to 24"}}})),
+    ("exploration_assessment", "Summarize player location, dimension, environment and nearby entities for exploration.", json!({"type":"object","properties":{"radius":{"type":"number","description":"Entity scan radius; defaults to 32"}}})),
+    ("building_area_inspection", "Inspect a cuboid's non-air blocks and stored light values; requires two opposite block corners.", json!({"type":"object","properties":{"x1":{"type":"integer"},"y1":{"type":"integer"},"z1":{"type":"integer"},"x2":{"type":"integer"},"y2":{"type":"integer"},"z2":{"type":"integer"}},"required":["x1","y1","z1","x2","y2","z2"]})),
+    ("world_performance_report", "Combine game status, memory census and performance statistics into one diagnostic report.", json!({"type":"object","properties":{}})),
+    ("recent_activity_report", "Combine recent game events and chat/system messages into one activity report.", json!({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100}}})),
+    ("target_context_report", "Inspect the crosshair target and player state together to give the AI interaction context.", json!({"type":"object","properties":{}})),
+    ("resource_finder", "Find the nearest loaded blocks of a requested block type within a chosen radius.", json!({"type":"object","properties":{"block":{"type":"string","description":"Block ID, such as diamond_ore or oak_log"},"radius":{"type":"integer","minimum":1,"maximum":64}},"required":["block"]})),
+    ("inventory_audit", "Combine inventory contents and player state to help decide what to keep, equip or gather.", json!({"type":"object","properties":{}})),
+    ("screen_context_report", "Combine the active screen, visible buttons, slots and menu details for UI automation.", json!({"type":"object","properties":{}})),
+];
+
+fn extra_tools() -> Vec<Value> {
+    EXTRA_TOOLS.iter().map(|(name, description, schema)| json!({
+        "name": name, "description": description, "inputSchema": schema
+    })).collect()
+}
+
 fn tools() -> Vec<Value> {
-    commands::COMMANDS
+    let mut result: Vec<Value> = commands::COMMANDS
         .iter()
         .filter(|c| c.mcp)
         .map(|c| {
@@ -40,7 +59,9 @@ fn tools() -> Vec<Value> {
             }
             tool
         })
-        .collect()
+        .collect();
+    result.extend(extra_tools());
+    result
 }
 
 fn capital(s: &str) -> String {
@@ -100,9 +121,74 @@ impl Session {
         out
     }
 
+    /// Composite tools expose common multi-query workflows as one AI call.
+    fn call_extra_tool(&mut self, name: &str, args: &Value) -> Result<Value, crate::Failure> {
+        let run = |this: &mut Self, words: &[&str]| this.run(&words.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let number = |key: &str, default: i64, min: i64, max: i64| -> Result<i64, crate::Failure> {
+            let value = args.get(key).and_then(Value::as_i64).unwrap_or(default);
+            if value < min || value > max {
+                return Err(crate::Failure { reply: json!({"error": format!("{key} must be between {min} and {max}")}), status: 2 });
+            }
+            Ok(value)
+        };
+        match name {
+            "survival_assessment" => {
+                let radius = number("radius", 16, 1, 64)?;
+                Ok(json!({"player":run(self,&["state"])?,"inventory":run(self,&["inventory"])?,"nearby_entities":run(self,&["entities",&radius.to_string()])?}))
+            }
+            "combat_assessment" => {
+                let radius = number("radius", 24, 1, 64)?;
+                Ok(json!({"player":run(self,&["state"])?,"nearby_entities":run(self,&["entities",&radius.to_string()])?}))
+            }
+            "exploration_assessment" => {
+                let radius = number("radius", 32, 1, 64)?;
+                Ok(json!({"player":run(self,&["state"])?,"nearby_entities":run(self,&["entities",&radius.to_string()])?,"world_status":run(self,&["status"])?}))
+            }
+            "building_area_inspection" => {
+                let keys = ["x1","y1","z1","x2","y2","z2"];
+                let mut vals = Vec::new();
+                for key in keys {
+                    let Some(v) = args.get(key).and_then(Value::as_i64) else {
+                        return Err(crate::Failure { reply: json!({"error":format!("{key} must be an integer")}), status: 2 });
+                    };
+                    vals.push(v.to_string());
+                }
+                let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+                let mut block_words = vec!["blocks"]; block_words.extend(refs.iter().copied());
+                let mut light_words = vec!["light"]; light_words.extend(refs.iter().copied());
+                Ok(json!({"blocks":run(self,&block_words)?,"light":run(self,&light_words)?}))
+            }
+            "world_performance_report" => Ok(json!({"status":run(self,&["status"])?,"memory":run(self,&["memory"])?,"statistics":run(self,&["stats"])?})),
+            "recent_activity_report" => {
+                let limit = number("limit", 20, 1, 100)?;
+                Ok(json!({"events":run(self,&["events","--limit",&limit.to_string()])?,"messages":run(self,&["messages",&limit.to_string()])?}))
+            }
+            "target_context_report" => Ok(json!({"target":run(self,&["looking-at"])?,"player":run(self,&["state"])?})),
+            "resource_finder" => {
+                let Some(block) = args.get("block").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
+                    return Err(crate::Failure { reply: json!({"error":"block is required"}), status: 2 });
+                };
+                if block.chars().any(char::is_whitespace) {
+                    return Err(crate::Failure { reply: json!({"error":"block must be a single block ID"}), status: 2 });
+                }
+                let radius = number("radius", 32, 1, 64)?;
+                Ok(run(self,&["find-block",block,&radius.to_string()])?)
+            }
+            "inventory_audit" => Ok(json!({"inventory":run(self,&["inventory"])?,"player":run(self,&["state"])?})),
+            "screen_context_report" => Ok(json!({"screen":run(self,&["screen"])?,"menu":run(self,&["menu"])?})),
+            _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
+        }
+    }
+
     /// One tool call: (content blocks, is_error).
     fn call_tool(&mut self, name: &str, args: &Value) -> (Vec<Value>, bool) {
         let text = |v: &Value| json!({ "type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default() });
+        if EXTRA_TOOLS.iter().any(|(tool, _, _)| *tool == name) {
+            return match self.call_extra_tool(name, args) {
+                Ok(value) => (vec![text(&value)], false),
+                Err(f) => (vec![text(&f.reply)], true),
+            };
+        }
         let Some(cmd) = commands::COMMANDS
             .iter()
             .find(|c| c.mcp && commands::tool_name(c) == name)
@@ -273,6 +359,16 @@ mod tests {
         );
         assert!(by("state").get("outputSchema").is_none());
         for want in [
+            "survival_assessment",
+            "combat_assessment",
+            "exploration_assessment",
+            "building_area_inspection",
+            "world_performance_report",
+            "recent_activity_report",
+            "target_context_report",
+            "resource_finder",
+            "inventory_audit",
+            "screen_context_report",
             "launch",
             "state",
             "goto",
