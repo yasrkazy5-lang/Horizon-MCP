@@ -564,9 +564,17 @@ impl Session {
                 let armor_slot=match armor {"head"=>"500","chest"=>"501","legs"=>"502","feet"=>"503",_=>return Err(crate::Failure{reply:json!({"error":"armor_slot must be head, chest, legs or feet"}),status:2})};
                 let source=slot.to_string();
                 let before=run(self,&["inventory"])?;
-                let picked=run(self,&["click-slot",&source])?;
-                let equipped=run(self,&["click-slot",armor_slot])?;
-                Ok(json!({"inventory_before":before,"source_slot":slot,"armor_slot":armor,"pickup":picked,"equip":equipped,"inventory_after":run(self,&["inventory"])?}))
+                run(self,&["open-inventory"])?;
+                let picked=match run(self,&["click-slot",&source]) {
+                    Ok(value)=>value,
+                    Err(f)=>{let _=run(self,&["close"]);return Err(f);}
+                };
+                let equipped=match run(self,&["click-slot",armor_slot]) {
+                    Ok(value)=>value,
+                    Err(f)=>{let _=run(self,&["close"]);return Err(f);}
+                };
+                let closed=run(self,&["close"])?;
+                Ok(json!({"inventory_before":before,"source_slot":slot,"armor_slot":armor,"pickup":picked,"equip":equipped,"closed_inventory":closed,"inventory_after":run(self,&["inventory"])?}))
             }
             "inventory_swap_hands" => {
                 let result=run(self,&["key","f","tap"])?;
