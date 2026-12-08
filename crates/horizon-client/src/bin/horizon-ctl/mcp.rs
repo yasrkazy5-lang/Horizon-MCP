@@ -59,14 +59,15 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"combat_target_info","description":"Find a specific nearby entity and return its raw entity data, including health and distance when the game exposes them, alongside the player's state.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"},"radius":{"type":"integer","minimum":1,"maximum":64}},"required":["id"]}}),
         json!({"name":"combat_dodge","description":"Perform a short evasive movement in a chosen direction, sprinting and jumping, with a strict duration limit.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","back","forward"]},"duration":{"type":"number","minimum":0.2,"maximum":2}}}}),
         json!({"name":"inventory_equip","description":"Move an item from an inventory slot onto the chosen armor slot (head, chest, legs or feet), using the game's normal slot-click behavior.","inputSchema":{"type":"object","properties":{"item_slot":{"type":"integer","minimum":0,"maximum":35},"armor_slot":{"type":"string","enum":["head","chest","legs","feet"]}},"required":["item_slot","armor_slot"]}}),
-        json!({"name":"inventory_swap_hands","description":"Swap the main-hand and off-hand items using Minecraft's default swap-hands key (F).","inputSchema":{"type":"object","properties":{}}}),    ]
+        json!({"name":"inventory_swap_hands","description":"Swap the main-hand and off-hand items using Minecraft's default swap-hands key (F).","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"inventory_control","description":"Manage the player inventory in a bounded batch: click or split stacks, place one item, move or swap stacks between hotbar/main inventory/armor/offhand slots, shift-transfer stacks, select hotbar items, swap hands, and drop held items. Slots: 0-8 hotbar, 9-35 main inventory, 500-503 armor, 504 offhand. Start with the inventory screen closed.","inputSchema":{"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","right_click","shift_click","move","swap","split_stack","place_one","select_hotbar","swap_hands","drop_held","drop_held_stack"]},"slot":{"type":"integer","minimum":0,"maximum":504},"from":{"type":"integer","minimum":0,"maximum":504},"to":{"type":"integer","minimum":0,"maximum":504},"hotbar_slot":{"type":"integer","minimum":0,"maximum":8}},"required":["action"]}}},"required":["operations"]}}),    ]
 }
 
 fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
         "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
-        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands")
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands" | "inventory_control")
 }
 
 fn tools() -> Vec<Value> {
@@ -579,6 +580,91 @@ impl Session {
             "inventory_swap_hands" => {
                 let result=run(self,&["key","f","tap"])?;
                 Ok(json!({"swapped":true,"input":result,"inventory_after":run(self,&["inventory"])?}))
+            },
+            "inventory_control" => {
+                let operations=args.get("operations").and_then(Value::as_array)
+                    .filter(|ops| !ops.is_empty() && ops.len() <= 30)
+                    .ok_or_else(||crate::Failure{reply:json!({"error":"operations must contain 1 to 30 actions"}),status:2})?;
+                let valid_slot=|slot:i64| (0..=35).contains(&slot) || (500..=504).contains(&slot);
+                let before=run(self,&["inventory"])?;
+                run(self,&["open-inventory"])?;
+                let mut completed=Vec::<Value>::new();
+                let mut failed:Option<crate::Failure>=None;
+                for (index,op) in operations.iter().enumerate() {
+                    let action=op.get("action").and_then(Value::as_str).unwrap_or("");
+                    let slot=op.get("slot").and_then(Value::as_i64);
+                    let from=op.get("from").and_then(Value::as_i64);
+                    let to=op.get("to").and_then(Value::as_i64);
+                    let hotbar=op.get("hotbar_slot").and_then(Value::as_i64);
+                    let result:Result<Value,crate::Failure>=(|| {
+                        let click=|this:&mut Self,n:i64,mode:&str| -> Result<Value,crate::Failure> {
+                            if !valid_slot(n) { return Err(crate::Failure{reply:json!({"error":"slot must be 0-35 or 500-504"}),status:2}); }
+                            match mode {
+                                "left"=>run(this,&["click-slot",&n.to_string()]),
+                                "right"=>run(this,&["click-slot",&n.to_string(),"right"]),
+                                "shift"=>run(this,&["click-slot",&n.to_string(),"shift"]),
+                                _=>unreachable!()
+                            }
+                        };
+                        match action {
+                            "click" => Ok(json!({"action":action,"slot":slot,"result":click(self,slot.ok_or_else(||crate::Failure{reply:json!({"error":"slot is required"}),status:2})?,"left")?})),
+                            "right_click" => Ok(json!({"action":action,"slot":slot,"result":click(self,slot.ok_or_else(||crate::Failure{reply:json!({"error":"slot is required"}),status:2})?,"right")?})),
+                            "shift_click" => Ok(json!({"action":action,"slot":slot,"result":click(self,slot.ok_or_else(||crate::Failure{reply:json!({"error":"slot is required"}),status:2})?,"shift")?})),
+                            "move" => {
+                                let a=from.ok_or_else(||crate::Failure{reply:json!({"error":"from is required"}),status:2})?;
+                                let b=to.ok_or_else(||crate::Failure{reply:json!({"error":"to is required"}),status:2})?;
+                                if !valid_slot(a)||!valid_slot(b)||a==b { return Err(crate::Failure{reply:json!({"error":"move requires two different valid slots (0-35 or 500-504)"}),status:2}); }
+                                let picked=click(self,a,"left")?; let placed=click(self,b,"left")?;
+                                Ok(json!({"action":action,"from":a,"to":b,"pickup":picked,"placement":placed}))
+                            },
+                            "swap" => {
+                                let a=from.ok_or_else(||crate::Failure{reply:json!({"error":"from is required"}),status:2})?;
+                                let b=to.ok_or_else(||crate::Failure{reply:json!({"error":"to is required"}),status:2})?;
+                                if !valid_slot(a)||!valid_slot(b)||a==b { return Err(crate::Failure{reply:json!({"error":"swap requires two different valid slots (0-35 or 500-504)"}),status:2}); }
+                                let p=click(self,a,"left")?; let q=click(self,b,"left")?; let z=click(self,a,"left")?;
+                                Ok(json!({"action":action,"from":a,"to":b,"steps":[p,q,z]}))
+                            },
+                            "split_stack" => {
+                                let a=slot.ok_or_else(||crate::Failure{reply:json!({"error":"slot is required"}),status:2})?;
+                                let p=click(self,a,"right")?;
+                                Ok(json!({"action":action,"slot":a,"result":p,"note":"Right-clicking an occupied slot with an empty cursor picks up half the stack."}))
+                            },
+                            "place_one" => {
+                                let a=slot.ok_or_else(||crate::Failure{reply:json!({"error":"slot is required"}),status:2})?;
+                                let p=click(self,a,"right")?;
+                                Ok(json!({"action":action,"slot":a,"result":p,"note":"Places one item from the carried stack."}))
+                            },
+                            "select_hotbar" => {
+                                let h=hotbar.ok_or_else(||crate::Failure{reply:json!({"error":"hotbar_slot is required (0-8)"}),status:2})?;
+                                if !(0..=8).contains(&h) { return Err(crate::Failure{reply:json!({"error":"hotbar_slot must be 0-8"}),status:2}); }
+                                let closed=run(self,&["close"])?;
+                                let selected=run(self,&["select",&(h+1).to_string()])?;
+                                run(self,&["open-inventory"])?;
+                                Ok(json!({"action":action,"hotbar_slot":h,"selected":selected,"close_result":closed}))
+                            },
+                            "swap_hands" => {
+                                let closed=run(self,&["close"])?;
+                                let swapped=run(self,&["key","f","tap"])?;
+                                run(self,&["open-inventory"])?;
+                                Ok(json!({"action":action,"swapped":swapped,"close_result":closed}))
+                            },
+                            "drop_held" | "drop_held_stack" => {
+                                let closed=run(self,&["close"])?;
+                                let dropped=if action=="drop_held_stack" {run(self,&["drop","all"])?} else {run(self,&["drop"])?};
+                                run(self,&["open-inventory"])?;
+                                Ok(json!({"action":action,"drop":dropped,"close_result":closed}))
+                            },
+                            _ => Err(crate::Failure{reply:json!({"error":format!("unsupported inventory action: {action}")}),status:2})
+                        }
+                    })();
+                    match result {
+                        Ok(value)=>completed.push(json!({"index":index,"result":value})),
+                        Err(error)=>{failed=Some(crate::Failure{reply:json!({"error":error.reply,"failed_operation":index,"completed":completed}),status:error.status});break;}
+                    }
+                }
+                let close=run(self,&["close"]);
+                if let Some(error)=failed { return Err(error); }
+                Ok(json!({"inventory_before":before,"operations":completed,"inventory_after":run(self,&["inventory"])?,"closed_inventory":close?}))
             }
             _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
         }
@@ -851,7 +937,7 @@ mod tests {
     #[test]
     fn player_combat_and_inventory_tools_are_registered() {
         let list=tools();
-        for name in ["player_input","combat_block","combat_target_info","combat_dodge","inventory_equip","inventory_swap_hands"] {
+        for name in ["player_input","combat_block","combat_target_info","combat_dodge","inventory_equip","inventory_swap_hands","inventory_control"] {
             assert!(list.iter().any(|tool|tool["name"]==name),"missing {name}");
             assert!(is_extra_tool(name),"not routed: {name}");
         }
@@ -859,6 +945,8 @@ mod tests {
         assert_eq!(input["inputSchema"]["properties"]["keys"]["maxItems"],6);
         let equip=list.iter().find(|tool|tool["name"]=="inventory_equip").unwrap();
         assert_eq!(equip["inputSchema"]["properties"]["item_slot"]["maximum"],35);
+        let control=list.iter().find(|tool|tool["name"]=="inventory_control").unwrap();
+        assert_eq!(control["inputSchema"]["properties"]["operations"]["maxItems"],30);
     }
 
     #[test]
