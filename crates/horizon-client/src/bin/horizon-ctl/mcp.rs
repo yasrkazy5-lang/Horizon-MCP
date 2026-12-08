@@ -27,6 +27,7 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"inventory_audit","description":"Combine inventory contents and player state to help decide what to keep, equip or gather.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"screen_context_report","description":"Combine the active screen, visible buttons, slots and menu details for UI automation.","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"mine_block_workflow","description":"Inspect a specific block, walk within mining reach, mine it, collect nearby drops, and inspect the position again. Stops before mining if the target is air or cannot be identified.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","description":"Target block X coordinate"},"y":{"type":"integer","description":"Target block Y coordinate"},"z":{"type":"integer","description":"Target block Z coordinate"}},"required":["x","y","z"]}}),
+        json!({"name":"place_block_workflow","description":"Inspect a target position, refuse to overwrite a non-air block, place the held item or a requested hotbar item, then inspect the result to verify placement.","inputSchema":{"type":"object","properties":{"x":{"type":"integer","description":"Target block X coordinate"},"y":{"type":"integer","description":"Target block Y coordinate"},"z":{"type":"integer","description":"Target block Z coordinate"},"item":{"type":"string","description":"Optional item ID to select from the hotbar before placement"}},"required":["x","y","z"]}}),
     ]
 }
 
@@ -234,6 +235,47 @@ impl Session {
                     "verified_removed":block_identifier(&after).is_some_and(is_air_identifier)
                 }))
             }
+            "place_block_workflow" => {
+                let coord = |key: &str| -> Result<String, crate::Failure> {
+                    args.get(key).and_then(Value::as_i64).map(|v| v.to_string()).ok_or_else(|| crate::Failure {
+                        reply: json!({"error":format!("{key} must be an integer")}), status: 2
+                    })
+                };
+                let x = coord("x")?;
+                let y = coord("y")?;
+                let z = coord("z")?;
+                let before = run(self,&["block",&x,&y,&z])?;
+                let Some(block) = block_identifier(&before) else {
+                    return Err(crate::Failure {
+                        reply: json!({"error":"Could not identify the target position; nothing was placed.","inspection":before}),
+                        status: 1
+                    });
+                };
+                if !is_air_identifier(block) {
+                    return Err(crate::Failure {
+                        reply: json!({"error":"The target position is occupied; refusing to overwrite it.","block":block,"inspection":before}),
+                        status: 2
+                    });
+                }
+                let placement = if let Some(item) = args.get("item").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    if item.chars().any(char::is_whitespace) {
+                        return Err(crate::Failure { reply: json!({"error":"item must be a single item ID"}), status: 2 });
+                    }
+                    run(self,&["place",&x,&y,&z,"--item",item])?
+                } else {
+                    run(self,&["place",&x,&y,&z])?
+                };
+                let after = run(self,&["block",&x,&y,&z])?;
+                let placed_block = block_identifier(&after);
+                Ok(json!({
+                    "target":{"x":x,"y":y,"z":z},
+                    "inspection_before":before,
+                    "placement":placement,
+                    "inspection_after":after,
+                    "placed_block":placed_block,
+                    "verified_placed":placed_block.is_some_and(|name| !is_air_identifier(name))
+                }))
+            }
             _ => Err(crate::Failure { reply: json!({"error":format!("unknown extra tool {name}")}), status: 2 }),
         }
     }
@@ -428,6 +470,7 @@ mod tests {
             "inventory_audit",
             "screen_context_report",
             "mine_block_workflow",
+            "place_block_workflow",
             "launch",
             "state",
             "goto",
@@ -464,6 +507,16 @@ mod tests {
         assert!(is_air_identifier("minecraft:void_air"));
         assert!(!is_air_identifier("minecraft:stone"));
         assert_eq!(block_identifier(&json!({"target":{"block":"minecraft:stone"}})), Some("minecraft:stone"));
+    }
+
+    #[test]
+    fn place_block_workflow_is_registered_with_optional_item() {
+        let list = tools();
+        let tool = list.iter().find(|t| t["name"] == "place_block_workflow").unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["x","y","z"]));
+        assert_eq!(tool["inputSchema"]["properties"]["item"]["type"], "string");
+        assert!(is_air_identifier("minecraft:air"));
+        assert!(!is_air_identifier("minecraft:oak_planks"));
     }
 
     #[test]
