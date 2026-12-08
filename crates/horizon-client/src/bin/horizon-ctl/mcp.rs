@@ -60,14 +60,17 @@ fn extra_tools() -> Vec<Value> {
         json!({"name":"combat_dodge","description":"Perform a short evasive movement in a chosen direction, sprinting and jumping, with a strict duration limit.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","back","forward"]},"duration":{"type":"number","minimum":0.2,"maximum":2}}}}),
         json!({"name":"inventory_equip","description":"Move an item from an inventory slot onto the chosen armor slot (head, chest, legs or feet), using the game's normal slot-click behavior.","inputSchema":{"type":"object","properties":{"item_slot":{"type":"integer","minimum":0,"maximum":35},"armor_slot":{"type":"string","enum":["head","chest","legs","feet"]}},"required":["item_slot","armor_slot"]}}),
         json!({"name":"inventory_swap_hands","description":"Swap the main-hand and off-hand items using Minecraft's default swap-hands key (F).","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"inventory_control","description":"Manage the player inventory in a bounded batch: click or split stacks, place one item, move or swap stacks between hotbar/main inventory/armor/offhand slots, shift-transfer stacks, select hotbar items, swap hands, and drop held items. Slots: 0-8 hotbar, 9-35 main inventory, 500-503 armor, 504 offhand. Start with the inventory screen closed.","inputSchema":{"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","right_click","shift_click","move","swap","split_stack","place_one","select_hotbar","swap_hands","drop_held","drop_held_stack"]},"slot":{"type":"integer","minimum":0,"maximum":504},"from":{"type":"integer","minimum":0,"maximum":504},"to":{"type":"integer","minimum":0,"maximum":504},"hotbar_slot":{"type":"integer","minimum":0,"maximum":8}},"required":["action"]}}},"required":["operations"]}}),    ]
+        json!({"name":"inventory_control","description":"Manage the player inventory in a bounded batch: click or split stacks, place one item, move or swap stacks between hotbar/main inventory/armor/offhand slots, shift-transfer stacks, select hotbar items, swap hands, and drop held items. Slots: 0-8 hotbar, 9-35 main inventory, 500-503 armor, 504 offhand. Start with the inventory screen closed.","inputSchema":{"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":30,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","right_click","shift_click","move","swap","split_stack","place_one","select_hotbar","swap_hands","drop_held","drop_held_stack"]},"slot":{"type":"integer","minimum":0,"maximum":504},"from":{"type":"integer","minimum":0,"maximum":504},"to":{"type":"integer","minimum":0,"maximum":504},"hotbar_slot":{"type":"integer","minimum":0,"maximum":8}},"required":["action"]}}},"required":["operations"]}}),
+
+        json!({"name":"crafting_inventory","description":"Craft using the player's 2x2 personal crafting grid. Provide four cells in row-major order; each non-null cell is the source inventory slot (0-35) supplying one ingredient. Null means empty. The tool places ingredients, shift-clicks the result to craft as many as possible, then reports inventory and menu state.","inputSchema":{"type":"object","properties":{"grid":{"type":"array","minItems":4,"maxItems":4,"items":{"type":["integer","null"],"minimum":0,"maximum":35}}},"required":["grid"]}}),
+        json!({"name":"crafting_table","description":"Craft using an already placed crafting table. Opens the table at x,y,z, uses its 3x3 grid, places ingredients from inventory slots 0-35 in row-major order (null means empty), then shift-clicks the result to craft as many as possible.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"z":{"type":"integer"},"grid":{"type":"array","minItems":9,"maxItems":9,"items":{"type":["integer","null"],"minimum":0,"maximum":35}}},"required":["x","y","z","grid"]}}),    ]
 }
 
 fn is_extra_tool(name: &str) -> bool {
     matches!(name, "survival_assessment" | "combat_assessment" | "exploration_assessment" |
         "building_area_inspection" | "world_performance_report" | "recent_activity_report" |
         "target_context_report" | "resource_finder" | "inventory_audit" | "screen_context_report" |
-        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands" | "inventory_control")
+        "world_checkpoint" | "travel_and_verify" | "region_survey" | "loot_collection_report" | "combat_engagement_report" | "interact_and_inspect" | "container_audit" | "equip_and_audit" | "consume_held_item" | "world_backup_report" | "safe_world_exit" | "effect_setup_report" | "bulk_build_report" | "performance_baseline" | "settings_snapshot" | "touch_control_audit" | "chat_send_verify" | "input_cleanup" | "time_change_report" | "inventory_drop_audit" | "game_follow_entity" | "game_combat_ai" | "game_emergency" | "game_sequence" | "player_input" | "combat_block" | "combat_target_info" | "combat_dodge" | "inventory_equip" | "inventory_swap_hands" | "inventory_control" | "crafting_inventory" | "crafting_table")
 }
 
 fn tools() -> Vec<Value> {
@@ -581,6 +584,40 @@ impl Session {
                 let result=run(self,&["key","f","tap"])?;
                 Ok(json!({"swapped":true,"input":result,"inventory_after":run(self,&["inventory"])?}))
             },
+            "crafting_inventory" | "crafting_table" => {
+                let table=name=="crafting_table";
+                let grid=args.get("grid").and_then(Value::as_array)
+                    .filter(|cells| cells.len()==if table {9} else {4})
+                    .ok_or_else(||crate::Failure{reply:json!({"error":if table {"grid must contain exactly 9 cells for the 3x3 crafting table"} else {"grid must contain exactly 4 cells for personal crafting"}}),status:2})?;
+                let before=run(self,&["inventory"])?;
+                if table {
+                    let coord=|key:&str| args.get(key).and_then(Value::as_i64).map(|v|v.to_string())
+                        .ok_or_else(||crate::Failure{reply:json!({"error":format!("{key} must be an integer")}),status:2});
+                    let x=coord("x")?; let y=coord("y")?; let z=coord("z")?;
+                    run(self,&["interact",&x,&y,&z])?;
+                } else {
+                    run(self,&["open-inventory"])?;
+                }
+                let mut placements=Vec::<Value>::new();
+                for (index,cell) in grid.iter().enumerate() {
+                    if cell.is_null() { continue; }
+                    let source=cell.as_i64().filter(|v|(0..=35).contains(v))
+                        .ok_or_else(||crate::Failure{reply:json!({"error":format!("grid cell {index} must be null or an inventory slot 0-35")}),status:2})?;
+                    let target=100+index as i64;
+                    let picked=run(self,&["click-slot",&source.to_string()])?;
+                    let placed=match run(self,&["click-slot",&target.to_string(),"right"]) {
+                        Ok(value)=>value,
+                        Err(error)=>{let _=run(self,&["click-slot",&source.to_string()]);let _=run(self,&["close"]);return Err(error);}
+                    };
+                    let returned=run(self,&["click-slot",&source.to_string()])?;
+                    placements.push(json!({"grid_cell":index,"source_inventory_slot":source,"pickup":picked,"placed_one":placed,"returned_remainder":returned}));
+                }
+                let menu_before=run(self,&["menu"])?;
+                let crafted=run(self,&["click-slot","200","shift"])?;
+                let menu_after=run(self,&["menu"])?;
+                let closed=run(self,&["close"])?;
+                Ok(json!({"station":if table {"crafting_table"} else {"personal_2x2"},"inventory_before":before,"ingredient_placements":placements,"menu_before_craft":menu_before,"craft_result_transfer":crafted,"menu_after_craft":menu_after,"inventory_after":run(self,&["inventory"])?,"closed":closed}))
+            },
             "inventory_control" => {
                 let operations=args.get("operations").and_then(Value::as_array)
                     .filter(|ops| !ops.is_empty() && ops.len() <= 30)
@@ -937,7 +974,7 @@ mod tests {
     #[test]
     fn player_combat_and_inventory_tools_are_registered() {
         let list=tools();
-        for name in ["player_input","combat_block","combat_target_info","combat_dodge","inventory_equip","inventory_swap_hands","inventory_control"] {
+        for name in ["player_input","combat_block","combat_target_info","combat_dodge","inventory_equip","inventory_swap_hands","inventory_control","crafting_inventory","crafting_table"] {
             assert!(list.iter().any(|tool|tool["name"]==name),"missing {name}");
             assert!(is_extra_tool(name),"not routed: {name}");
         }
@@ -947,6 +984,10 @@ mod tests {
         assert_eq!(equip["inputSchema"]["properties"]["item_slot"]["maximum"],35);
         let control=list.iter().find(|tool|tool["name"]=="inventory_control").unwrap();
         assert_eq!(control["inputSchema"]["properties"]["operations"]["maxItems"],30);
+        let personal=list.iter().find(|tool|tool["name"]=="crafting_inventory").unwrap();
+        assert_eq!(personal["inputSchema"]["properties"]["grid"]["minItems"],4);
+        let table=list.iter().find(|tool|tool["name"]=="crafting_table").unwrap();
+        assert_eq!(table["inputSchema"]["properties"]["grid"]["maxItems"],9);
     }
 
     #[test]
